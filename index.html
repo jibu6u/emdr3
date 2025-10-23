@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EMDR 3D Globe — WebXR Demo (Quest 2 / Desktop)</title>
+  <style>
+    html, body { margin:0; padding:0; background:#000; color:#eee; font-family:system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; height:100%; overflow:hidden; }
+    #ui {
+      position: fixed; top: 12px; left: 12px; z-index: 5; background: rgba(0,0,0,0.55);
+      backdrop-filter: blur(4px); border:1px solid rgba(255,255,255,0.12);
+      border-radius: 10px; padding: 10px 12px; max-width: 360px; line-height: 1.2;
+    }
+    #ui h1 { font-size: 14px; margin: 0 0 6px; font-weight: 700; color:#fff; }
+    #ui .row { display:flex; align-items:center; gap:8px; margin:6px 0; }
+    #ui label { width: 120px; font-size: 12px; color:#ddd; }
+    #ui input[type="range"] { flex:1; }
+    #ui input[type="color"] { width: 48px; height: 24px; padding: 0; border: none; }
+    #ui button { font-size:12px; padding:6px 10px; border-radius:8px; border:1px solid #333; background:#111; color:#eee; cursor:pointer; }
+    #ui button:hover { background:#1b1b1b; }
+    #hint { position: fixed; bottom: 10px; left: 12px; color:#aaa; font-size: 12px; }
+    #fileStatus, #tickStatus { font-size: 11px; color:#aaa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  </style>
+</head>
+<body>
+
+<div id="ui">
+  <h1>EMDR 3D Globe — Demo</h1>
+  <div class="row"><label>색상(Color)</label><input id="color" type="color" value="#ffffff" /></div>
+  <div class="row"><label>크기(Size, m)</label><input id="size" type="range" min="0.01" max="0.20" step="0.005" value="0.06" /></div>
+  <div class="row"><label>속도(Speed)</label><input id="speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" /></div>
+  <div class="row"><label>머무름(Dwell s)</label><input id="dwell" type="range" min="0" max="2.0" step="0.05" value="0.40" /></div>
+  <div class="row"><label>기본거리(Base m)</label><input id="base" type="range" min="0.5" max="3.5" step="0.1" value="1.8" /></div>
+  <div class="row"><label>범위 X (m)</label><input id="ampx" type="range" min="0.01" max="1.5" step="0.01" value="0.60" /></div>
+  <div class="row"><label>범위 Y (m)</label><input id="ampy" type="range" min="0.01" max="1.2" step="0.01" value="0.35" /></div>
+  <div class="row"><label>범위 Z (m)</label><input id="ampz" type="range" min="0.01" max="1.5" step="0.01" value="0.45" /></div>
+  <div class="row"><label>랜덤 이동</label><input id="randomize" type="checkbox" checked /></div>
+  <div class="row" style="justify-content:space-between; gap:6px;">
+    <button id="pick">새 타깃</button>
+    <button id="centerMe">내 앞에 맞추기</button>
+  </div>
+  <hr style="border-color:#222;">
+  <!-- 배경 오디오 -->
+  <div class="row"><label>배경 오디오</label><input id="audioFile" type="file" accept="audio/*" /></div>
+  <div class="row"><label>배경 볼륨</label><input id="bgVol" type="range" min="0" max="1" step="0.01" value="1" /></div>
+  <div id="fileStatus">오디오 미선택</div>
+  <hr style="border-color:#222;">
+  <!-- 턴(꺾임) 소리 -->
+  <div class="row"><label>틱 사운드(턴)</label><input id="tickFile" type="file" accept="audio/*" /></div>
+  <div class="row"><label>틱 볼륨</label><input id="tickVol" type="range" min="0" max="1" step="0.01" value="0.8" /></div>
+  <div id="tickStatus">틱 소리 미선택</div>
+</div>
+<div id="hint">Tip: Quest 2에서는 VR 버튼을 눌러 헤드셋에서 직접 감상하세요. (첫 사용자 입력 후 오디오가 활성화됩니다)</div>
+
+<script type="module">
+  import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js';
+  import { VRButton } from 'https://cdn.jsdelivr.net/npm/three@0.152.2/examples/jsm/webxr/VRButton.js';
+
+  // ---------- Renderer / Scene / Camera ----------
+  const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  document.body.appendChild(renderer.domElement);
+  document.body.appendChild(VRButton.createButton(renderer));
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x000000);
+
+  const camera = new THREE.PerspectiveCamera(70, window.innerWidth/window.innerHeight, 0.05, 100);
+  camera.position.set(0, 1.6, 0.0); // eye height
+
+  // ---------- Lights ----------
+  const amb = new THREE.AmbientLight(0xffffff, 0.35);
+  scene.add(amb);
+  const key = new THREE.PointLight(0xffffff, 1.0, 0, 2);
+  key.position.set(2, 2, 1);
+  scene.add(key);
+
+  // ---------- Globe ----------
+  const geo = new THREE.SphereGeometry(0.03, 32, 32);
+  const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 1.5, roughness:0.2, metalness:0.0 });
+  const sphere = new THREE.Mesh(geo, mat);
+  scene.add(sphere);
+
+  // ---------- Params ----------
+  const params = {
+    color: '#ffffff',
+    sphereScale: 0.06,
+    moveSpeed: 1.0,
+    dwell: 0.40,
+    base: 1.8,
+    ampx: 0.60,
+    ampy: 0.35,
+    ampz: 0.45,
+    randomize: true,
+  };
+
+  // ---------- Target picking & Turn detection ----------
+  let currentTarget = new THREE.Vector3();
+  const tmpPos = new THREE.Vector3();
+  const tmpDir = new THREE.Vector3();
+  let waitingAtTarget = false;
+  let turnReadyAt = 0; // ms timestamp when to leave target
+  const arrivalThreshSq = 0.02 * 0.02; // ~2cm
+
+  function computeCenter(out){
+    if (renderer.xr.isPresenting){
+      const xrCam = renderer.xr.getCamera(camera);
+      xrCam.getWorldPosition(tmpPos);
+      xrCam.getWorldDirection(tmpDir); // forward
+      out.copy(tmpPos).add(tmpDir.multiplyScalar(params.base));
+    } else {
+      out.set(0, 1.6, 0).add(new THREE.Vector3(0,0,-params.base));
+    }
+  }
+
+  function pickNewTarget(init=false){
+    const center = new THREE.Vector3();
+    computeCenter(center);
+    const offset = new THREE.Vector3(
+      THREE.MathUtils.randFloatSpread(params.ampx*2),
+      THREE.MathUtils.randFloatSpread(params.ampy*2),
+      THREE.MathUtils.randFloatSpread(params.ampz*2)
+    );
+    currentTarget.copy(center).add(offset);
+    if (init) sphere.position.copy(currentTarget);
+  }
+
+  // 최초 타깃 설정
+  pickNewTarget(true);
+
+  // ---------- UI Wiring ----------
+  const $ = (sel)=>document.querySelector(sel);
+  const colorEl = $('#color');
+  const sizeEl = $('#size');
+  const speedEl = $('#speed');
+  const dwellEl = $('#dwell');
+  const baseEl  = $('#base');
+  const ampxEl  = $('#ampx');
+  const ampyEl  = $('#ampy');
+  const ampzEl  = $('#ampz');
+  const randEl  = $('#randomize');
+  const pickBtn = $('#pick');
+  const centerBtn = $('#centerMe');
+
+  function applyAppearance(){
+    sphere.scale.setScalar(Math.max(0.01, Number(params.sphereScale)));
+    const c = new THREE.Color(params.color);
+    mat.color.set(c);
+    mat.emissive.set(c);
+    mat.emissiveIntensity = 1.4;
+  }
+
+  // init
+  colorEl.value = params.color;
+  sizeEl.value  = params.sphereScale;
+  speedEl.value = params.moveSpeed;
+  dwellEl.value = params.dwell;
+  baseEl.value  = params.base;
+  ampxEl.value  = params.ampx;
+  ampyEl.value  = params.ampy;
+  ampzEl.value  = params.ampz;
+  randEl.checked= params.randomize;
+  applyAppearance();
+
+  colorEl.addEventListener('input', e=>{ params.color = e.target.value; applyAppearance(); });
+  sizeEl.addEventListener('input',  e=>{ params.sphereScale = Number(e.target.value); applyAppearance(); });
+  speedEl.addEventListener('input', e=>{ params.moveSpeed = Number(e.target.value); });
+  dwellEl.addEventListener('input', e=>{ params.dwell = Number(e.target.value); });
+  baseEl.addEventListener('input',  e=>{ params.base = Number(e.target.value); });
+  ampxEl.addEventListener('input',  e=>{ params.ampx = Math.max(0.01, Number(e.target.value)); });
+  ampyEl.addEventListener('input',  e=>{ params.ampy = Math.max(0.01, Number(e.target.value)); });
+  ampzEl.addEventListener('input',  e=>{ params.ampz = Math.max(0.01, Number(e.target.value)); });
+  randEl.addEventListener('change', e=>{ params.randomize = e.target.checked; });
+  pickBtn.addEventListener('click', ()=> { if (audioCtx.state==='suspended') audioCtx.resume(); pickNewTarget(false); playTurnTick(); });
+  centerBtn.addEventListener('click', ()=> { pickNewTarget(false); });
+
+  // ---------- Audio: Web Audio graph ----------
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioContextClass();
+  // iOS/Android 정책 대응: 첫 클릭에 resume
+  window.addEventListener('pointerdown', ()=>{ if (audioCtx.state === 'suspended') audioCtx.resume(); }, { once:true });
+
+  // Background (loop) via HTMLAudioElement -> MediaElementSource -> bgGain -> destination
+  const audioEl = new Audio();
+  audioEl.loop = true;
+  let bgSourceNode = null;
+  const bgGain = audioCtx.createGain();
+  bgGain.gain.value = 1.0;
+  bgGain.connect(audioCtx.destination);
+
+  const audioFile = document.getElementById('audioFile');
+  const fileStatus = document.getElementById('fileStatus');
+  const bgVol = document.getElementById('bgVol');
+
+  audioFile.addEventListener('change', ()=>{
+    const f = audioFile.files && audioFile.files[0];
+    if (!f){ fileStatus.textContent = '오디오 미선택'; return; }
+    const url = URL.createObjectURL(f);
+    audioEl.src = url;
+    if (!bgSourceNode){
+      bgSourceNode = audioCtx.createMediaElementSource(audioEl);
+      bgSourceNode.connect(bgGain);
+    }
+    audioEl.play().then(()=>{
+      fileStatus.textContent = `재생 중: ${f.name}`;
+      if (audioCtx.state==='suspended') audioCtx.resume();
+    }).catch(()=>{
+      fileStatus.textContent = `로드됨: ${f.name} (사용자 입력 후 재생)`;
+    });
+  });
+
+  bgVol.addEventListener('input', e=>{
+    const v = Number(e.target.value);
+    bgGain.gain.value = v;
+  });
+
+  // Turn (tick) sound: AudioBuffer -> tickGain -> destination, played per turn
+  const tickGain = audioCtx.createGain();
+  tickGain.gain.value = 0.8;
+  tickGain.connect(audioCtx.destination);
+  let tickBuffer = null;
+
+  const tickFile = document.getElementById('tickFile');
+  const tickVol  = document.getElementById('tickVol');
+  const tickStatus = document.getElementById('tickStatus');
+
+  tickFile.addEventListener('change', async ()=>{
+    const f = tickFile.files && tickFile.files[0];
+    if (!f){ tickStatus.textContent = '틱 소리 미선택'; return; }
+    const arr = await f.arrayBuffer();
+    try {
+      tickBuffer = await audioCtx.decodeAudioData(arr);
+      tickStatus.textContent = `틱 로드됨: ${f.name}`;
+    } catch (e){
+      tickStatus.textContent = '디코딩 실패: ' + e;
+      tickBuffer = null;
+    }
+  });
+
+  tickVol.addEventListener('input', e=>{
+    tickGain.gain.value = Number(e.target.value);
+  });
+
+  function playTurnTick(){
+    if (!tickBuffer) return; // 파일 미선택 시 무음
+    const src = audioCtx.createBufferSource();
+    src.buffer = tickBuffer;
+    src.connect(tickGain);
+    try {
+      src.start(0);
+    } catch (e) { /* ignore */ }
+  }
+
+  // ---------- Resize ----------
+  window.addEventListener('resize', ()=>{
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ---------- Animate ----------
+  const clock = new THREE.Clock();
+  renderer.setAnimationLoop(()=>{
+    const dt = clock.getDelta();
+
+    // Smooth follow towards target
+    const followRate = THREE.MathUtils.lerp(2.0, 6.0, THREE.MathUtils.clamp(params.moveSpeed,0.1,3.0));
+    sphere.position.lerp(currentTarget, THREE.MathUtils.clamp(dt * followRate, 0, 1));
+
+    // Arrival detection & dwell -> new target (turn)
+    const arrived = sphere.position.distanceToSquared(currentTarget) < arrivalThreshSq;
+    const now = performance.now();
+
+    if (arrived && !waitingAtTarget){
+      waitingAtTarget = true;
+      turnReadyAt = now + params.dwell * 1000;
+    }
+
+    if (waitingAtTarget && now >= turnReadyAt){
+      waitingAtTarget = false;
+      if (params.randomize){
+        pickNewTarget(false);
+        playTurnTick(); // 꺾이는 순간에 틱 재생
+      }
+    }
+
+    renderer.render(scene, camera);
+  });
+</script>
+</body>
+</html>
